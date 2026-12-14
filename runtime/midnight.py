@@ -114,9 +114,10 @@ class Midnight(W.QWidget):
             item.setEnabled(True)
 
     def choose(self):
-        paths,_ = W.QFileDialog.getOpenFileNames(self,"Saved frames",str(ROOT/"Calibration"),
+        paths,_ = W.QFileDialog.getOpenFileNames(self,"Saved frames",str(getattr(self, "recent_folder", Path.home())),
                                                   "Screenshots (*.png *.jpg *.jpeg *.webp)")
         if paths:
+            self.recent_folder = Path(paths[0]).parent
             self.begin(sorted(map(Path,paths)))
 
     def begin(self,paths):
@@ -151,8 +152,13 @@ class Midnight(W.QWidget):
             return
         self.status.setText("Reading  /  " + path.name)
         reader = G.QImageReader(str(path))
-        reader.setScaledSize(reader.size().scaled(650,265,C.Qt.KeepAspectRatio))
-        self.preview.setPixmap(G.QPixmap.fromImage(reader.read()))
+        size = reader.size()
+        if size.isValid() and size.width() * size.height() <= 12000000:
+            reader.setScaledSize(size.scaled(650,265,C.Qt.KeepAspectRatio))
+            self.preview.setPixmap(G.QPixmap.fromImage(reader.read()))
+        else:
+            self.preview.setPixmap(G.QPixmap())
+            self.preview.setText("Preview unavailable")
         self.worker = Worker(path)
         self.worker.finished.connect(self.finish)
         self.worker.start()

@@ -1,7 +1,25 @@
-# RoK offline source export
-This reduced import keeps the screenshot replay and offline rehearsal core.
-Run runtime/midnight.py with Python 3.14 after installing requirements.txt and English Tesseract.
-From runtime, run python -m unittest integrity_checks march_trial_checks aie_checks.
-No live client, main Midnight dashboard, saved workflow editor UI, legacy adapters, or bundled screenshots.
-The original release ZIPs remain local references. OSROKBOT source, modified adapters, media,
-historical source excerpts, and files of uncertain provenance are excluded.
+# Midnight Alpha 8.4.0-R1
+
+Independent restoration for Release Audit. The application works with saved
+screenshots and simulated workflow events. No game window or native input is used.
+
+Use Windows and Python 3.14. Run Install.bat to create or repair the isolated
+environment, then Launch.bat. Rerun Install.bat after a failed dependency
+installation. The installer checks Python package dependencies and imports.
+English Tesseract is needed for screenshot replay. Optional TESSERACT_PATH can
+identify its executable.
+
+Workflow imports existing version 1-3 task profiles into the editor. An empty
+task allocation inherits the Global allocation shown in the editor. Verify
+those slots before saving an older profile. Import does not edit the source
+file. The default inherited allocation is one Food L7 march. R1 profiles,
+settings and history are stored separately under RoKGathering/Restoration840R1
+in LOCALAPPDATA. History retains 50 entries and can be disabled.
+
+Integrity exposes simulated capacity, session duration, attempt limits and
+fault scenarios. Acknowledge a held result before starting a fresh check.
+Stop and Esc cancel the current rehearsal. The dashboard samples Windows CPU,
+system RAM, app working set and the drive that holds the application.
+
+Run python run_checks.py with Python 3.14 and installed requirements.
+The OCR regression generates its own image. No gameplay images ship.
