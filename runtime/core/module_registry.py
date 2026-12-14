@@ -87,6 +87,18 @@ class ModuleRegistry:
         self._modules[key] = module
         self._states[key] = State.READY
 
+    def finalize(self, cancelled=False):
+        """Retire unfinished tasks, preserving terminal evidence for the session."""
+        if not self._execution.acquire(blocking=False):
+            raise RuntimeError("Cannot finalize a running module")
+        try:
+            for key,state in self._states.items():
+                if state in (State.READY,State.PAUSED,State.RUNNING):
+                    self._states[key] = State.CANCELLED if cancelled else State.STOPPED
+            return {key:state.value for key,state in self._states.items()}
+        finally:
+            self._execution.release()
+
     def ids(self):
         return tuple(self._modules)
 

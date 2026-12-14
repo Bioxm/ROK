@@ -28,7 +28,7 @@ class Midnight(W.QWidget):
         super().__init__()
         self.logs = logs
         self.session = self.worker = None
-        self.setWindowTitle("RoK Automation  /  Alpha 8.3.9")
+        self.setWindowTitle("RoK Automation  /  Alpha 8.4.0")
         self.resize(860, 600)
         self.setStyleSheet("""
         QWidget {background:#0d1625;color:#ddeafa;font:10pt 'Segoe UI'}
