@@ -1,0 +1,14 @@
+.env
+.env.*
+*.key
+*.pem
+.venv/
+__pycache__/
+*.pyc
+*.log
+*.zip
+Media/
+Calibration/
+Diagnostics/
+DebugSessions/
+ReplayHistory/

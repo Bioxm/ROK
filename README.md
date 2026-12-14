@@ -1,21 +1,7 @@
-# RoK Bot
-
-Private development repository.
-
-## Status
-
-Alpha 8.4.0 is the latest reported offline test build; Alpha 8.3.9 is the reported offline stable fallback. Source builds have not yet been imported. This initialization commit is not a software release.
-
-## Workflow
-
-- `main`: verified stable source after import.
-- `develop`: active development after import.
-- `feature/*`, `fix/*`, `release/*`, `legacy/*`, `experimental/*`: create as needed.
-- Tag only verified release commits. Preserve original source and release checksums.
-- Keep live gameplay disabled pending resolution of the account warning and review of applicable rules.
-
-## Documentation
-
-[Shared project documentation](https://drive.google.com/drive/folders/1Aoij3nyNt1riAdf8-nTsnBQy_v2yIjpu)
-
-Google Drive is the planning library; GitHub is the source repository. Never commit credentials, private recordings, account data or unlicensed assets.
+# RoK offline source export
+This reduced import keeps the screenshot replay and offline rehearsal core.
+Run runtime/midnight.py with Python 3.14 after installing requirements.txt and English Tesseract.
+From runtime, run python -m unittest integrity_checks march_trial_checks aie_checks.
+No live client, main Midnight dashboard, saved workflow editor UI, legacy adapters, or bundled screenshots.
+The original release ZIPs remain local references. OSROKBOT source, modified adapters, media,
+historical source excerpts, and files of uncertain provenance are excluded.
