@@ -73,6 +73,7 @@ def worker():
     sys.path.insert(0, str(Path.cwd()))
     suite = unittest.defaultTestLoader.discover(".", pattern="*_checks.py")
     results = {}
+    diagnostics = {}
 
     class Results(unittest.TestResult):
         def addSuccess(self, test):
@@ -83,21 +84,35 @@ def worker():
 
         def addFailure(self, test, err):
             results[test.id()] = "failed"
+            tb = err[2]
+            at = []
+            while tb:
+                path = Path(tb.tb_frame.f_code.co_filename)
+                if path.parent == Path.cwd():
+                    at.append(f"{path.name}:{tb.tb_lineno}")
+                tb = tb.tb_next
+            diagnostics[test.id()] = [err[0].__name__, *at]
+            super().addFailure(test, err)
 
-        addError = addFailure
+        def addError(self, test, err):
+            self.addFailure(test, err)
 
     result = Results()
     suite.run(result)
     # Never include exceptions, subtest parameter values, OCR output or paths.
     safe = {k: v for k, v in results.items()
             if all(p.isidentifier() for p in k.split("."))}
-    ok = len(safe) == result.testsRun == 67 and result.wasSuccessful()
+    ok = (len(safe) == result.testsRun == 67 and result.wasSuccessful()
+          and "failed" not in safe.values())
     skipped = {k.split(".")[-1] for k, v in safe.items() if v == "skipped"}
     ok &= skipped == (set() if os.getenv("ROK_CONNECTION_FIXTURE") else PRIVATE)
-    Path("../results.json").write_text(json.dumps([bool(ok), safe]))
+    Path("../results.json").write_text(json.dumps([bool(ok), safe,
+        {k: v for k,v in diagnostics.items() if k in safe}]))
 
 
 def report(folder, info, cases):
+    if "failed" in cases.values():
+        info["ok"] = False
     if not info["ok"] and "failed" not in cases.values():
         cases["infrastructure." + info["stage"]] = "failed"
     counts = {key: list(cases.values()).count(key) for key in ("passed", "failed", "skipped")}
@@ -115,6 +130,7 @@ def report(folder, info, cases):
     checks = [f"{digest(folder / n)}  {n}\n" for n in ("summary.json", "junit.xml")]
     (folder / "SHA256SUMS").write_text("".join(checks), newline="\n")
     print(json.dumps(info), flush=True)
+    return int(not info["ok"])
 
 
 def main():
@@ -182,14 +198,13 @@ def main():
                 stage_private(args.private, root, env)
             info["stage"] = "regression"
             run([py, "-I", "-B", Path(__file__).resolve(), "_worker"], cwd=src / "runtime")
-            info["ok"], cases = json.loads((src / "results.json").read_text())
+            info["ok"], cases, info["failures"] = json.loads((src / "results.json").read_text())
             if info["ok"]:
                 info["stage"] = "complete"
     except Exception:
         info["ok"] = False
     info["seconds"] = round(time.monotonic() - start, 3)
-    report(folder, info, cases)
-    return int(not info["ok"])
+    return report(folder, info, cases)
 
 
 if __name__ == "__main__":
