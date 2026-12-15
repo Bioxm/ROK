@@ -57,4 +57,7 @@ Stop and Esc cancel the current rehearsal. The dashboard samples Windows CPU,
 system RAM, app working set and the drive that holds the application.
 
 Run python run_checks.py with Python 3.14 and installed requirements.
-The OCR regression generates its own image. No gameplay images ship.
+Generated OCR tests run without private files. To include the original UCI-T08
+case, set ROK_CONNECTION_FIXTURE to the full path of the unmodified network
+unstable PNG before running checks. ROK_OCR_FIXTURES selects the optional
+balance fixture manifest. No gameplay images ship.

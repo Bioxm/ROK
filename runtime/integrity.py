@@ -47,12 +47,24 @@ def inspect_rgb(record, stopped):
 
 
 def inspect_image(frame, stopped):
-    preview = ImageOps.grayscale(frame)
-    preview.thumbnail((1800, 1100))
-    text = engine().image_to_string(preview, config="--psm 11", timeout=6)
-    reason = classify(text)
-    if reason or stopped.is_set():
-        return Reading(reason or "Stopped")
+    ocr = engine()
+    deadline = time.monotonic() + 6
+    # Two views of one decoded frame. Grayscale can erase colored dialog text.
+    with ImageOps.grayscale(frame) as preview:
+        preview.thumbnail((1800, 1100))
+        for view in (preview, frame):
+            if stopped.is_set():
+                return Reading("Stopped")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return Reading("Warning scan timed out")
+            try:
+                text = ocr.image_to_string(view, config="--psm 11", timeout=remaining)
+            except RuntimeError:
+                return Reading("Stopped" if stopped.is_set() else "Warning scan failed")
+            reason = classify(text)
+            if reason or stopped.is_set():
+                return Reading(reason or "Stopped")
     values = balances(frame)
     if stopped.is_set():
         return Reading("Stopped")

@@ -6,14 +6,17 @@ from time import monotonic
 from unittest import TestCase
 from unittest.mock import patch
 import ast
+import os
+import hashlib
+import json
 
 from PIL import Image
-from PySide6 import QtWidgets, QtTest
+from PySide6 import QtWidgets, QtTest, QtCore
 from clients.contracts import ClientState, Code, Frame, FrameRequest, Geometry
 from clients.replay import ReplayClient
 from clients.unavailable import UnavailableClient
 from midnight import Midnight
-from integrity import Reading
+from integrity import Reading, inspect_image
 
 
 class ClientChecks(TestCase):
@@ -31,6 +34,73 @@ class ClientChecks(TestCase):
     def read(self, path=None, deadline=None):
         return self.reader.read_frame(FrameRequest(path or self.path,
             monotonic()+10 if deadline is None else deadline), self.stop)
+
+    def test_color_warning_before_balances(self):
+        with patch("integrity.engine") as engine, patch("integrity.balances") as balances:
+            scan = engine.return_value.image_to_string
+            scan.side_effect = ["Loading 4%", "Network unstable, connection lost."]
+            frame = Image.new("RGB", (1920, 1080))
+            self.assertEqual(inspect_image(frame, self.stop).reason, "Connection lost")
+            self.assertIs(scan.call_args.args[0], frame)
+            self.assertEqual(scan.call_count, 2)
+            balances.assert_not_called()
+
+    def test_loading_is_not_connection_loss(self):
+        with patch("integrity.engine") as engine, patch("integrity.balances", return_value=None):
+            engine.return_value.image_to_string.side_effect = ["Loading 4%", "Network unstable"]
+            self.assertEqual(inspect_image(Image.new("RGB", (80, 80)), self.stop).reason,
+                             "Unknown screen or unreadable balances")
+
+    def test_warning_scan_failure_and_cancellation(self):
+        with patch("integrity.engine") as engine, patch("integrity.balances") as balances:
+            scan = engine.return_value.image_to_string
+            frame = Image.new("RGB", (80, 80))
+            scan.side_effect = ["", RuntimeError("timeout")]
+            self.assertEqual(inspect_image(frame, self.stop).reason, "Warning scan failed")
+            scan.side_effect = lambda *a, **kw: self.stop.set() or ""
+            self.assertEqual(inspect_image(frame, self.stop).reason, "Stopped")
+            self.assertEqual(scan.call_count, 3)
+            balances.assert_not_called()
+
+    def test_warning_hold(self):
+        with patch("midnight.inspect_rgb", return_value=Reading("Connection lost")):
+            self.check_hold(self.path)
+
+    def test_connection_evidence(self):
+        source = os.getenv("ROK_CONNECTION_FIXTURE")
+        if not source:
+            self.skipTest("Set ROK_CONNECTION_FIXTURE to the private UCI-T08 PNG")
+        path = Path(source)
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),
+                         "8c1f1d64809dc1628845223f717bb54a81f057128d63b74ee0f9ec74582cc9ce")
+        self.check_hold(path)
+
+    def check_hold(self, path):
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        ui = Midnight(self.folder, self.reader)
+        self.addCleanup(ui.close)
+        ui.begin([path, self.path])
+        loop = QtCore.QEventLoop()
+        timer = QtCore.QTimer()
+        timer.timeout.connect(lambda: None if ui.worker else loop.quit())
+        timer.start(20)
+        QtCore.QTimer.singleShot(15000, loop.quit)
+        loop.exec()
+        timer.stop()
+        self.assertIsNone(ui.worker)
+        session = ui.session
+        self.assertEqual(session.reason, "Connection lost")
+        self.assertTrue(ui.held)
+        self.assertFalse(ui.files.isEnabled())
+        self.assertFalse(ui.review.isHidden())
+        ui.begin([self.path])
+        self.assertIs(ui.session, session)
+        ui.acknowledge()
+        self.assertFalse(ui.held)
+        self.assertTrue(ui.files.isEnabled())
+        self.assertIsNone(ui.worker)
+        events = [json.loads(line)["event"] for line in session.path.read_text().splitlines()]
+        self.assertEqual(events, ["Start", "Rejected", "Connection lost", "Review acknowledged"])
 
     def test_rgb(self):
         for i, ext in enumerate(("png", "jpg", "webp"), 1):
