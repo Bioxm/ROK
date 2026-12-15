@@ -1,7 +1,20 @@
-# Midnight Alpha 8.4.0-R2
+# Midnight Alpha 8.4.0-R2.1
 
 Independent restoration for Release Audit. The application works with saved
 screenshots and simulated workflow events. No game window or native input is used.
+
+R2.1 corrects unsaved workflow closing, settings write warnings and offline
+balance recognition. The reader handles captures with or without a Windows
+title bar and rejects readings without agreement across image treatments.
+Keep the game closed during testing. The reader supports the tested HUD layout
+and rejects unreadable captures.
+
+To verify authentic screenshots locally, set ROK_OCR_FIXTURES to the path of
+a UTF-8 JSON file containing an array of objects with a "file" path and a
+"values" array of four integer balances in Food, Wood, Stone, Gold order.
+Paths may be absolute or relative to the manifest. Run run_checks.py with
+the installed Python environment. Screenshots and manifests containing private
+data are kept outside this distribution.
 
 Use Windows and Python 3.14. Run Install.bat to create or repair the isolated
 environment, then Launch.bat. Rerun Install.bat after a failed dependency

@@ -23,7 +23,10 @@ class RestorationChecks(TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.window = Midnight(self.root)
-        self.addCleanup(self.window.close)
+        def close_window():
+            with patch.object(QtWidgets.QMessageBox, "question", return_value=QtWidgets.QMessageBox.Discard):
+                self.window.close()
+        self.addCleanup(close_window)
 
     def wait(self):
         for _ in range(600):

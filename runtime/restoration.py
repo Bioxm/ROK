@@ -2,6 +2,7 @@
 from datetime import datetime
 from profiles import profile_path, read_profile
 import os
+import stat
 from pathlib import Path
 import sys
 from time import monotonic
@@ -48,7 +49,7 @@ class Midnight(W.QWidget):
         self.core = CoreServices()
         self.resources = Resources()
         self.job = self.replay = None
-        self.setWindowTitle("Midnight | Alpha 8.4.0-R2")
+        self.setWindowTitle("Midnight | Alpha 8.4.0-R2.1")
         self.resize(1000, 700)
         self.setStyleSheet("QWidget{background:#101a2a;color:#e8f1ff} "
                            "QPushButton,QComboBox,QSpinBox,QLineEdit{background:#22364f;padding:6px;border:1px solid #49658b}")
@@ -102,7 +103,7 @@ class Midnight(W.QWidget):
         past = self.page("History")
         self.recording = W.QCheckBox("Save local summaries")
         self.recording.setChecked(self.prefs.value("recording", True, type=bool))
-        self.recording.toggled.connect(lambda value: self.prefs.setValue("recording", value))
+        self.recording.toggled.connect(self.persist_recording)
         past.addWidget(self.recording)
         self.table = W.QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(["Started", "Outcome", "Seconds", "Tried", "Confirmed", "Rejected"])
@@ -142,11 +143,34 @@ class Midnight(W.QWidget):
         self.refresh()
 
     def persist_limits(self, *_):
-        for key, field in self.limits.items():
-            self.prefs.setValue(key, field.value())
-        self.prefs.sync()
-        if self.prefs.status() != C.QSettings.NoError:
-            self.reject("Integrity settings could not be saved", "Check folder permissions")
+        try:
+            self.write_preferences({key: field.value() for key, field in self.limits.items()})
+        except OSError as exc:
+            self.reject("Integrity settings could not be saved", exc)
+            W.QMessageBox.warning(self, "Settings were not saved",
+                f"Check the settings folder permissions and try again. {exc}")
+
+    def write_preferences(self, values):
+        path = self.folder / "settings.ini"
+        if path.exists():
+            info = path.stat()
+            if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY:
+                raise OSError("settings.ini is read-only")
+        prefs = C.QSettings(str(path), C.QSettings.IniFormat)
+        for key, value in values.items():
+            prefs.setValue(key, value)
+        prefs.sync()
+        if prefs.status() != C.QSettings.NoError:
+            raise OSError("Windows could not write settings.ini")
+        self.prefs = prefs
+
+    def persist_recording(self, value):
+        try:
+            self.write_preferences({"recording": value})
+        except OSError as exc:
+            self.reject("History setting could not be saved", exc)
+            W.QMessageBox.warning(self, "Settings were not saved",
+                f"Check the settings folder permissions and try again. {exc}")
 
     def page(self, name):
         page = W.QWidget()
@@ -204,12 +228,9 @@ class Midnight(W.QWidget):
             self.load_profile(Path(path))
 
     def remember(self, name):
+        self.write_preferences({"last_profile": name})
         self.current = name
-        self.prefs.setValue("last_profile", name)
-        self.prefs.sync()
         self.refresh_profiles()
-        if self.prefs.status() != C.QSettings.NoError:
-            raise OSError("Could not remember the selected profile")
 
     def load_profile(self, path, managed=False):
         try:
@@ -254,7 +275,14 @@ class Midnight(W.QWidget):
             if changed:
                 store.save(plan, ("gathering",), global_slots=fallback)
             self.profile_name.setText(path.stem)
-            self.remember(path.stem)
+            try:
+                self.remember(path.stem)
+            except OSError as exc:
+                self.current = path.stem
+                self.original = self.snapshot()
+                self.reject("Workflow saved, but selection could not be remembered", exc)
+                W.QMessageBox.warning(self, "Settings were not saved", str(exc))
+                return plan
             self.original = self.snapshot()
             self.notice.setText("Workflow saved")
             self.status.setText("Workflow saved")
@@ -352,6 +380,17 @@ class Midnight(W.QWidget):
             self.job.finished.connect(self.close)
             event.ignore()
         else:
+            if self.snapshot() != self.original:
+                choice = W.QMessageBox.question(self, "Unsaved workflow",
+                    "Save changes to this workflow before closing?",
+                    W.QMessageBox.Save | W.QMessageBox.Discard | W.QMessageBox.Cancel,
+                    W.QMessageBox.Cancel)
+                if choice == W.QMessageBox.Cancel or (choice == W.QMessageBox.Save and self.save() is None):
+                    event.ignore()
+                    return
+                if choice not in (W.QMessageBox.Save, W.QMessageBox.Discard):
+                    event.ignore()
+                    return
             if self.replay:
                 self.replay.close()
             event.accept()

@@ -22,7 +22,10 @@ class ProfileChecks(TestCase):
 
     def open_window(self):
         w = Midnight(self.root)
-        self.addCleanup(w.close)
+        def close_window():
+            with patch.object(W.QMessageBox, "question", return_value=W.QMessageBox.Discard):
+                w.close()
+        self.addCleanup(close_window)
         return w
 
     def test_import_versions_and_select_after_restart(self):
