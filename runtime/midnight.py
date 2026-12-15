@@ -4,31 +4,52 @@ import sys
 import threading
 from pathlib import Path
 from PySide6 import QtCore as C, QtWidgets as W, QtGui as G
-from integrity import Session, Reading, inspect_frame
+from integrity import Session, Reading, inspect_rgb
+from clients.contracts import Client, FrameRequest, Diagnostic
+from clients.replay import ReplayClient
 
 ROOT = Path(__file__).resolve().parents[1]
 LOGS = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "RoKGathering" / "ReplayHistory"
 
 
 class Worker(C.QThread):
-    def __init__(self, path):
+    def __init__(self, path, reader: Client, deadline):
         super().__init__()
         self.path = path
+        self.reader = reader
+        self.request = FrameRequest(path, deadline)
         self.cancel = threading.Event()
+        self.preview = None
+        self.failure = None
+        self.result = Reading("Read failed")
 
     def run(self):
         try:
-            self.result = inspect_frame(self.path, self.cancel)
-        except Exception as exc:
-            self.result = Reading("Read failed - " + type(exc).__name__)
+            frame = self.reader.read_frame(self.request, self.cancel)
+            if isinstance(frame, Diagnostic):
+                self.failure = frame
+                self.result = Reading(frame.message)
+                return
+            if self.cancel.is_set():
+                return
+            g = frame.geometry
+            image = G.QImage(frame.rgb, g.width, g.height, 3*g.width, G.QImage.Format_RGB888)
+            preview = image.scaled(650, 265, C.Qt.KeepAspectRatio).copy()
+            self.result = inspect_rgb(frame, self.cancel)
+            if not self.cancel.is_set():
+                self.preview = preview
+        except Exception:
+            self.result = Reading("Screenshot inspection failed")
 
 
 class Midnight(W.QWidget):
-    def __init__(self, logs=LOGS):
+    def __init__(self, logs=LOGS, reader=None):
         super().__init__()
         self.logs = logs
+        self.reader = ReplayClient() if reader is None else reader
+        self.closing = False
         self.session = self.worker = None
-        self.setWindowTitle("RoK Automation  /  Alpha 8.4.0")
+        self.setWindowTitle("RoK Automation  /  Alpha 8.4.1")
         self.resize(860, 600)
         self.setStyleSheet("""
         QWidget {background:#0d1625;color:#ddeafa;font:10pt 'Segoe UI'}
@@ -123,12 +144,16 @@ class Midnight(W.QWidget):
     def begin(self,paths):
         if self.held or self.worker or not paths:
             return
+        self.closing = False
         try:
             self.session = Session(self.logs,self.limit.value()*60)
         except OSError:
             self.status.setText("Cannot create replay history")
             return
         self.queue = iter(paths)
+        failure = self.reader.open()
+        if failure:
+            self.session.stop(failure.message)
         self.events.clear()
         self.net.setText("Estimated net change    --")
         self.details.clear()
@@ -141,6 +166,7 @@ class Midnight(W.QWidget):
         s = self.session
         path = next(self.queue,None) if s.permits("read_image") else None
         if path is None:
+            self.reader.close()
             s.stop("Complete")
             self.status.setText(f"{s.reason}  /  {s.accepted} read, {s.rejected} rejected")
             self.events.appendPlainText(s.reason)
@@ -151,15 +177,8 @@ class Midnight(W.QWidget):
             self.tick()
             return
         self.status.setText("Reading  /  " + path.name)
-        reader = G.QImageReader(str(path))
-        size = reader.size()
-        if size.isValid() and size.width() * size.height() <= 12000000:
-            reader.setScaledSize(size.scaled(650,265,C.Qt.KeepAspectRatio))
-            self.preview.setPixmap(G.QPixmap.fromImage(reader.read()))
-        else:
-            self.preview.setPixmap(G.QPixmap())
-            self.preview.setText("Preview unavailable")
-        self.worker = Worker(path)
+        self.preview.clear()
+        self.worker = Worker(path, self.reader, s.start+s.limit)
         self.worker.finished.connect(self.finish)
         self.worker.start()
 
@@ -167,14 +186,26 @@ class Midnight(W.QWidget):
         job,self.worker = self.worker,None
         s = self.session
         if s.permits("read_image"):
-            s.apply(job.path.name,job.result)
+            if job.failure:
+                s.record("Client failure", code=job.failure.code.value,
+                         source=job.failure.source_id, operation=job.failure.operation)
+            s.apply(job.failure.source_id if job.failure else job.path.name,job.result)
+            if job.preview is not None and not s.reason:
+                self.preview.setPixmap(G.QPixmap.fromImage(job.preview))
             self.events.appendPlainText(job.path.name + "  /  " + job.result.reason)
-            if s.delta is not None:
+            if not s.reason and s.delta is not None:
                 self.net.setText(f"Estimated net change    {sum(s.delta):+,}")
                 self.details.setText("      ".join(f"{k} {v:+,}" for k,v in
                     zip(("Food","Wood","Stone","Gold"),s.delta)))
+        if s.reason:
+            self.details.clear()
+            self.net.setText("Estimated net change    --")
+            self.preview.clear()
+            s.delta = None
         job.deleteLater()
         self.advance()
+        if self.closing:
+            self.close()
 
     def stop(self):
         if self.worker:
@@ -192,8 +223,11 @@ class Midnight(W.QWidget):
 
     def closeEvent(self,event):
         if self.worker:
+            self.closing = True
             self.stop()
-            self.worker.wait()
+            event.ignore()
+            return
+        self.reader.close()
         event.accept()
 
 

@@ -7,6 +7,8 @@ import time
 from PIL import Image, ImageOps
 from gathering_calibration import engine
 from resource_session import balances
+from clients.contracts import Diagnostic, FrameRequest
+from clients.replay import ReplayClient
 
 
 @dataclass(frozen=True)
@@ -25,10 +27,26 @@ def classify(text):
 
 
 def inspect_frame(path, stopped):
-    with Image.open(path) as source:
-        if source.width * source.height > 12000000:
-            return Reading("Image exceeds 12 MP")
-        frame = source.convert("RGB")
+    reader = ReplayClient()
+    try:
+        reader.open()
+        frame = reader.read_frame(FrameRequest(Path(path), time.monotonic()+30), stopped)
+        if isinstance(frame, Diagnostic):
+            return Reading(frame.message)
+        return inspect_rgb(frame, stopped)
+    finally:
+        reader.close()
+
+
+def inspect_rgb(record, stopped):
+    if stopped.is_set():
+        return Reading("Stopped")
+    size = record.geometry.width, record.geometry.height
+    with Image.frombytes("RGB", size, record.rgb) as frame:
+        return inspect_image(frame, stopped)
+
+
+def inspect_image(frame, stopped):
     preview = ImageOps.grayscale(frame)
     preview.thumbnail((1800, 1100))
     text = engine().image_to_string(preview, config="--psm 11", timeout=6)
@@ -36,6 +54,8 @@ def inspect_frame(path, stopped):
     if reason or stopped.is_set():
         return Reading(reason or "Stopped")
     values = balances(frame)
+    if stopped.is_set():
+        return Reading("Stopped")
     return Reading("Balances read", values) if values else Reading("Unknown screen or unreadable balances")
 
 

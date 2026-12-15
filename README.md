@@ -1,6 +1,16 @@
-# Midnight Alpha 8.4.0-R2.1
+# Midnight Alpha 8.4.1
 
-Independent restoration for Release Audit. The application works with saved
+Offline Universal Client Interface candidate (UCI-841-SPEC-01).
+Derived from accepted R2.1 commit d4e82918a6880af08b7b2e44fe2280438f449c89.
+Saved PNG, JPEG and WebP frames up to 16,000,000 pixels are decoded once.
+Replay uses a serial reader, immutable RGB data and a monotonic deadline.
+Timeouts and cancellation discard late results. Synchronous decoding or OCR
+can finish its current call before stopping. Native PC and LDPlayer descriptors
+only report unavailability. No new dependencies or settings schema changes.
+The existing R2 data directory is shared. Use a disposable Windows profile
+for destructive permission tests. The optional local OCR manifest is private.
+
+ The application works with saved
 screenshots and simulated workflow events. No game window or native input is used.
 
 R2.1 corrects unsaved workflow closing, settings write warnings and offline

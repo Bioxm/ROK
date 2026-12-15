@@ -49,7 +49,7 @@ class Midnight(W.QWidget):
         self.core = CoreServices()
         self.resources = Resources()
         self.job = self.replay = None
-        self.setWindowTitle("Midnight | Alpha 8.4.0-R2.1")
+        self.setWindowTitle("Midnight | Alpha 8.4.1")
         self.resize(1000, 700)
         self.setStyleSheet("QWidget{background:#101a2a;color:#e8f1ff} "
                            "QPushButton,QComboBox,QSpinBox,QLineEdit{background:#22364f;padding:6px;border:1px solid #49658b}")
