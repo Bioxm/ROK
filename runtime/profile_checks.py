@@ -9,6 +9,24 @@ from restoration import Midnight
 from profiles import read_profile, profile_path
 
 
+class ProfileNameChecks(TestCase):
+    def test_reserved_devices_and_characters(self):
+        with TemporaryDirectory() as folder:
+            for name in ("con.txt", "PRN", "aux.Json", "NUL", "COM1", "lpt9.bak",
+                         "COM\u00b9", "CONIN$", "CONOUT$", "A|B", "a?b", "x\x01y",
+                         "A<B", 'A"B', "a" * 101):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    profile_path(Path(folder), name)
+
+    def test_portable_names_and_length_boundary(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("COM10", "Console", "Auxiliary", "Food L7", "A.B",
+                         "Bois \u00e9t\u00e9", "a" * 100):
+                with self.subTest(name=name):
+                    self.assertEqual(profile_path(root, f" {name} "), root / (name + ".json"))
+
+
 class ProfileChecks(TestCase):
     @classmethod
     def setUpClass(cls):

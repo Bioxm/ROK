@@ -1,6 +1,6 @@
 """Named local profiles. Keep imported files outside the save destination."""
 import json
-import os
+import ntpath
 from pathlib import Path
 
 from PySide6.QtCore import QSettings
@@ -10,8 +10,9 @@ from core.workflow import WorkflowStore, WorkflowStep, Workflow
 
 def profile_path(directory, name):
     name = name.strip()
+    # Profiles must remain valid on Windows even when checked on a POSIX host.
     if (not name or len(name) > 100 or name.endswith(".")
-            or os.path.isreserved(name) or any(c in name for c in '/\\:')):
+            or ntpath.isreserved(name) or any(c in name for c in '/\\:')):
         raise ValueError("Enter a valid Windows workflow name (1 to 100 characters)")
     path = directory / (name + ".json")
     if path.is_symlink():
