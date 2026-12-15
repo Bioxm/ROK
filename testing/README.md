@@ -1,10 +1,18 @@
 # Optional independent tests for Alpha 8.4.1 RT1
 
 ARCH-TEST-001 / TEST-INFRA-SPEC-01. No push, pull request, schedule, required
-check, client, deployment or promotion. This harness targets only
-`e42958369937842c7b45b528eb553a6a12694e2d`. Preserve the RT1 archive. The workflow checks out this
+check, client, deployment or promotion. The default remains RT1
+`e42958369937842c7b45b528eb553a6a12694e2d`. Preserve the RT1 archive. The workflow checks out the selected
 commit separately and the runner copies only 41 verified text files,
 normalizing CRLF. Never point the tests at a live installation for input.
+
+## INF-LNX-001 correction retest
+
+Choose **INF-LNX-001** under Pinned candidate, or append `--target INF-LNX-001`
+locally with the correction source at `2eeca9ed731dd80b458afd86a0c75a60c5c50a70`.
+Only the two profile file hashes differ. Expect 67 public passes and two
+private skips, or 69 passes with the private images. Check the two workflow
+assertions and the profile tests. The counts below apply to original RT1.
 
 ## Workspace 08
 

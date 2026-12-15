@@ -2,6 +2,12 @@ name: Optional RT1 offline tests
 on:
   workflow_dispatch:
     inputs:
+      target:
+        description: Pinned candidate
+        required: true
+        default: RT1
+        type: choice
+        options: [RT1, INF-LNX-001]
       platform:
         description: Runner selection
         required: true
@@ -28,7 +34,7 @@ jobs:
           sparse-checkout: testing
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: e42958369937842c7b45b528eb553a6a12694e2d
+          ref: ${{ inputs.target == 'INF-LNX-001' && '2eeca9ed731dd80b458afd86a0c75a60c5c50a70' || 'e42958369937842c7b45b528eb553a6a12694e2d' }}
           path: candidate
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
@@ -47,13 +53,16 @@ jobs:
           choco install tesseract --version=5.3.4.20240503 --allow-downgrade -y --no-progress
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "TESSERACT_PATH=$env:ProgramFiles\Tesseract-OCR\tesseract.exe" >> $env:GITHUB_ENV
-      - name: Isolated RT1 regression
-        run: python -I testing/run.py candidate
+      - name: Isolated regression
+        env:
+          TEST_TARGET: ${{ inputs.target }}
+        shell: bash
+        run: python -I testing/run.py candidate --target "$TEST_TARGET"
       - name: Retain sanitized evidence
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: RT1-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ inputs.target }}-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             evidence/*/summary.json
             evidence/*/junit.xml

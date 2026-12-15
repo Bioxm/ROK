@@ -14,6 +14,8 @@ import xml.etree.ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
 RT1 = "e42958369937842c7b45b528eb553a6a12694e2d"
+LNX = "2eeca9ed731dd80b458afd86a0c75a60c5c50a70"
+TARGETS = {"RT1": (RT1, 67), "INF-LNX-001": (LNX, 69)}
 MODEL = "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
 PRIVATE = {"test_recorded_balances", "test_connection_evidence"}
 
@@ -28,8 +30,13 @@ def require(condition):
         raise ValueError("validation failed")
 
 
-def stage_candidate(source, dest):
+def stage_candidate(source, dest, target):
     manifest = json.loads((HERE / "rt1.json").read_text())
+    if target == "INF-LNX-001":
+        manifest.update({
+            "runtime/profiles.py": "18ce92a386e059971b31bd4c758530bf2447da509779b03729f79eea65c45cc6",
+            "runtime/profile_checks.py": "a27dd1a390de8082a07d1487fd37d73fd22521e5ccb44e69cce3db9259caaf40",
+        })
     require(len(manifest) == 41)
     for name, expected in manifest.items():
         path = source / name
@@ -65,7 +72,7 @@ def stage_private(folder, temp, env):
     env["ROK_OCR_FIXTURES"] = str(manifest)
 
 
-def worker():
+def worker(target):
     import unittest
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
@@ -102,7 +109,7 @@ def worker():
     # Never include exceptions, subtest parameter values, OCR output or paths.
     safe = {k: v for k, v in results.items()
             if all(p.isidentifier() for p in k.split("."))}
-    ok = (len(safe) == result.testsRun == 67 and result.wasSuccessful()
+    ok = (len(safe) == result.testsRun == TARGETS[target][1] and result.wasSuccessful()
           and "failed" not in safe.values())
     skipped = {k.split(".")[-1] for k, v in safe.items() if v == "skipped"}
     ok &= skipped == (set() if os.getenv("ROK_CONNECTION_FIXTURE") else PRIVATE)
@@ -117,7 +124,7 @@ def report(folder, info, cases):
         cases["infrastructure." + info["stage"]] = "failed"
     counts = {key: list(cases.values()).count(key) for key in ("passed", "failed", "skipped")}
     info.update(counts)
-    xml = ET.Element("testsuite", name="RT1", tests=str(len(cases)),
+    xml = ET.Element("testsuite", name=info["target"], tests=str(len(cases)),
                      failures=str(counts["failed"]), skipped=str(counts["skipped"]),
                      time=str(info["seconds"]))
     for name, status in sorted(cases.items()):
@@ -136,6 +143,7 @@ def report(folder, info, cases):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("candidate", type=Path)
+    p.add_argument("--target", choices=TARGETS, default="RT1")
     p.add_argument("--private", type=Path)
     p.add_argument("--wheels", type=Path)
     p.add_argument("--output", type=Path, default=Path("evidence"))
@@ -145,7 +153,8 @@ def main():
     start = time.monotonic()
     system = platform.system().lower()
     cases = {}
-    info = dict(candidate=RT1, os=system, python=platform.python_version(),
+    info = dict(candidate=TARGETS[args.target][0], target=args.target,
+                os=system, python=platform.python_version(),
                 private=bool(args.private), ok=False, stage="preflight")
     try:
         require(system in ("linux", "windows") and info["python"] == "3.14.11")
@@ -157,7 +166,7 @@ def main():
             root = Path(tmp).resolve()
             src = root / "candidate"
             info["stage"] = "candidate"
-            stage_candidate(args.candidate, src)
+            stage_candidate(args.candidate, src, args.target)
             env = {k: v for k, v in os.environ.items() if k.upper() in
                    {"PATH", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT",
                     "PROGRAMFILES", "LANG", "LC_ALL", "SSL_CERT_FILE"}}
@@ -197,7 +206,7 @@ def main():
                 info["stage"] = "fixtures"
                 stage_private(args.private, root, env)
             info["stage"] = "regression"
-            run([py, "-I", "-B", Path(__file__).resolve(), "_worker"], cwd=src / "runtime")
+            run([py, "-I", "-B", Path(__file__).resolve(), "_worker", args.target], cwd=src / "runtime")
             info["ok"], cases, info["failures"] = json.loads((src / "results.json").read_text())
             if info["ok"]:
                 info["stage"] = "complete"
@@ -208,7 +217,7 @@ def main():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["_worker"]:
-        worker()
+    if len(sys.argv) == 3 and sys.argv[1] == "_worker" and sys.argv[2] in TARGETS:
+        worker(sys.argv[2])
     else:
         sys.exit(main())
