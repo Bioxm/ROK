@@ -62,15 +62,21 @@ class WorkflowStore:
     def __init__(self,path): self.path=Path(path)
     def load(self):
         if not self.path.exists(): return Workflow()
-        data=json.loads(self.path.read_text(encoding='utf-8'))
+        return self.decode(json.loads(self.path.read_text(encoding='utf-8-sig')))
+
+    @staticmethod
+    def decode(data):
         if data['version'] not in (1,2,3): raise ValueError('Unsupported workflow version')
         return Workflow(tuple(WorkflowStep(**s) for s in data['steps']),data['repeat'], data.get('ready_order',False))
-    def save(self,workflow,available):
+    def save(self,workflow,available, *, global_slots=None):
         workflow.validate(available)
+        payload = dict(version=3, **asdict(workflow))
+        if global_slots is not None:
+            payload["global_slots"] = global_slots
         self.path.parent.mkdir(parents=True,exist_ok=True)
         fd,tmp=tempfile.mkstemp(dir=self.path.parent)
         try:
-            with os.fdopen(fd,'w',encoding='utf-8') as f: json.dump(dict(version=3,**asdict(workflow)),f,indent=2)
+            with os.fdopen(fd,'w',encoding='utf-8') as f: json.dump(payload,f,indent=2)
             os.replace(tmp,self.path)
         finally:
             if os.path.exists(tmp): os.unlink(tmp)

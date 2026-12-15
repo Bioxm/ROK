@@ -1,6 +1,6 @@
 """Midnight offline restoration. All dispatches are synthetic."""
 from datetime import datetime
-import json
+from profiles import profile_path, read_profile
 import os
 from pathlib import Path
 import sys
@@ -39,15 +39,16 @@ class Midnight(W.QWidget):
     def __init__(self, folder=None):
         super().__init__()
         root = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "RoKGathering"
-        self.folder = folder if folder is not None else root / "Restoration840R1"
+        self.folder = folder if folder is not None else root / "Restoration840R2"
         self.legacy = root / "workflow.json"
-        self.store = WorkflowStore(self.folder / "workflow.json")
+        self.directory = self.folder / "profiles"
+        self.current = None
         self.prefs = C.QSettings(str(self.folder / "settings.ini"), C.QSettings.IniFormat)
         self.history = History(self.folder / "history.jsonl")
         self.core = CoreServices()
         self.resources = Resources()
         self.job = self.replay = None
-        self.setWindowTitle("Midnight | Alpha 8.4.0-R1")
+        self.setWindowTitle("Midnight | Alpha 8.4.0-R2")
         self.resize(1000, 700)
         self.setStyleSheet("QWidget{background:#101a2a;color:#e8f1ff} "
                            "QPushButton,QComboBox,QSpinBox,QLineEdit{background:#22364f;padding:6px;border:1px solid #49658b}")
@@ -67,10 +68,25 @@ class Midnight(W.QWidget):
         self.log.setMaximumBlockCount(200)
         dashboard.addWidget(self.log)
         edit = self.page("Workflow")
+        profiles = W.QHBoxLayout()
+        edit.addLayout(profiles)
+        self.profile_list = W.QComboBox()
+        self.profile_list.setPlaceholderText("Open saved workflow")
+        self.profile_list.activated.connect(self.select_profile)
+        self.profile_name = W.QLineEdit("Default")
+        profiles.addWidget(self.profile_list, 1)
+        profiles.addWidget(W.QLabel("Workflow name"))
+        profiles.addWidget(self.profile_name, 1)
         self.editor = WorkflowEditor()
         edit.addWidget(self.editor)
-        edit.addWidget(self.button("Import saved workflow", self.import_plan))
-        edit.addWidget(self.button("Save workflow", self.save))
+        actions = W.QHBoxLayout()
+        edit.addLayout(actions)
+        actions.addWidget(self.button("Import saved workflow", self.import_plan))
+        actions.addWidget(self.button("Save workflow", self.save))
+        actions.addWidget(self.button("Save As", self.save_as))
+        self.notice = W.QLabel()
+        self.notice.setTextFormat(C.Qt.PlainText)
+        edit.addWidget(self.notice)
         integrity = self.page("Integrity")
         options = W.QFormLayout()
         integrity.addLayout(options)
@@ -105,16 +121,32 @@ class Midnight(W.QWidget):
         self.timer.timeout.connect(self.refresh)
         self.timer.start(1500)
         self.editor.load(Workflow())
+        self.limits = dict(minutes=self.minutes, actions=self.actions,
+                           rate=self.rate, capacity=self.capacity)
+        for key, field in self.limits.items():
+            try:
+                value = int(self.prefs.value(key, field.value()))
+                if field.minimum() <= value <= field.maximum():
+                    field.setValue(value)
+            except (ValueError, TypeError, OverflowError):
+                self.status.setText("Check Integrity settings")
+            field.valueChanged.connect(self.persist_limits)
+        self.original = self.snapshot()
         try:
-            if self.store.path.exists():
-                self.editor.load(self.store.load())
-            saved = self.prefs.value("global_slots", "")
-            if saved:
-                slots = tuple(tuple(pair) for pair in json.loads(saved))
-                self.editor.global_slots.set_value(slots)
-        except (OSError, KeyError, ValueError, TypeError) as exc:
-            self.status.setText(f"Saved settings need review / {exc}")
+            self.refresh_profiles()
+            last = self.prefs.value("last_profile", "")
+            if last:
+                self.load_profile(profile_path(self.directory, last), managed=True)
+        except (OSError, ValueError, TypeError) as exc:
+            self.reject("Saved settings need review", exc)
         self.refresh()
+
+    def persist_limits(self, *_):
+        for key, field in self.limits.items():
+            self.prefs.setValue(key, field.value())
+        self.prefs.sync()
+        if self.prefs.status() != C.QSettings.NoError:
+            self.reject("Integrity settings could not be saved", "Check folder permissions")
 
     def page(self, name):
         page = W.QWidget()
@@ -135,39 +167,100 @@ class Midnight(W.QWidget):
         form.addRow(name, field)
         return field
 
+    def snapshot(self):
+        return self.editor.plan(), self.editor.global_slots.value(), self.profile_name.text()
+
+    def reject(self, title, error):
+        self.log.clear()
+        self.status.setText(f"{title} / {error}")
+        self.tabs.setCurrentIndex(0)
+
+    def refresh_profiles(self):
+        names = sorted((p.stem for p in self.directory.glob("*.json")
+                        if p.is_file() and not p.is_symlink()), key=str.casefold)
+        self.profile_list.clear()
+        self.profile_list.addItems(names)
+        self.profile_list.setCurrentIndex(self.profile_list.findText(self.current or ""))
+
+    def confirm(self, message):
+        return W.QMessageBox.question(self, "Workflow profiles", message,
+            W.QMessageBox.Yes | W.QMessageBox.No, W.QMessageBox.No) == W.QMessageBox.Yes
+
+    def can_leave(self):
+        return self.snapshot() == self.original or self.confirm("Discard unsaved workflow changes?")
+
+    def select_profile(self, index):
+        name = self.profile_list.itemText(index)
+        self.profile_list.setCurrentIndex(self.profile_list.findText(self.current or ""))
+        if self.can_leave():
+            try:
+                self.load_profile(profile_path(self.directory, name), managed=True)
+            except ValueError as exc:
+                self.reject("Profile rejected", exc)
+
     def import_plan(self):
         path, _ = W.QFileDialog.getOpenFileName(self, "Import workflow profile", str(self.legacy.parent), "JSON (*.json)")
-        if path:
+        if path and self.can_leave():
             self.load_profile(Path(path))
 
-    def load_profile(self, path):
+    def remember(self, name):
+        self.current = name
+        self.prefs.setValue("last_profile", name)
+        self.prefs.sync()
+        self.refresh_profiles()
+        if self.prefs.status() != C.QSettings.NoError:
+            raise OSError("Could not remember the selected profile")
+
+    def load_profile(self, path, managed=False):
         try:
-            if not path.is_file():
-                raise ValueError("Profile does not exist")
-            self.editor.load(WorkflowStore(path).load())
-            self.tabs.setCurrentIndex(1)
-            self.status.setText("Imported. Check global slots for tasks that inherit them.")
+            plan, slots = read_profile(path)
+            self.editor.load(plan)
+            self.editor.global_slots.set_value(slots if slots is not None else (("Food", 7),))
+            self.profile_name.setText(path.stem)
+            if managed:
+                self.remember(path.stem)
+            else:
+                self.current = None
+                self.profile_list.setCurrentIndex(-1)
+            message = "Profile loaded" if managed else "Imported a copy. Save to keep it."
+            if slots is None:
+                message += " No stored globals. Verify Food L7 or enter the original slots."
+            self.notice.setText(message)
+            self.original = self.snapshot() if managed else None
+            if not managed:
+                self.tabs.setCurrentIndex(1)
             return True
-        except (OSError, UnicodeError, KeyError, TypeError, ValueError, RuntimeError) as exc:
-            self.status.setText(f"Import rejected / {exc}")
-            self.tabs.setCurrentIndex(0)
+        except (OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+            self.reject("Import rejected", exc)
             return False
 
-    def save(self):
+    def save_as(self):
+        name, ok = W.QInputDialog.getText(self, "Save As", "Workflow name", text=self.profile_name.text())
+        if ok:
+            self.save(name=name)
+
+    def save(self, *, name=None):
         try:
-            plan = self.editor.plan()
-            fallback = self.editor.global_slots.value()
+            plan, fallback, label = self.snapshot()
             prepare(plan, fallback, self.capacity.value())
-            self.store.save(plan, ("gathering",))
-            self.prefs.setValue("global_slots", json.dumps(fallback))
-            self.prefs.sync()
-            if self.prefs.status() != C.QSettings.NoError:
-                raise OSError("Global allocation could not be saved")
+            path = profile_path(self.directory, label if name is None else name)
+            store = WorkflowStore(path)
+            changed = True
+            if path.exists():
+                if self.current and path == profile_path(self.directory, self.current):
+                    changed = read_profile(path) != (plan, fallback)
+                if changed and not self.confirm(f"Replace saved workflow '{path.stem}'?"):
+                    return None
+            if changed:
+                store.save(plan, ("gathering",), global_slots=fallback)
+            self.profile_name.setText(path.stem)
+            self.remember(path.stem)
+            self.original = self.snapshot()
+            self.notice.setText("Workflow saved")
             self.status.setText("Workflow saved")
             return plan
         except (OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
-            self.status.setText(f"Workflow rejected / {exc}")
-            self.tabs.setCurrentIndex(0)
+            self.reject("Workflow rejected", exc)
             return None
 
     def start(self):
@@ -179,6 +272,7 @@ class Midnight(W.QWidget):
         registry = prepare(plan, self.editor.global_slots.value(),
                            self.capacity.value(), self.scenario.currentText())
         limits = Limits(self.minutes.value()*60, self.actions.value(), self.rate.value())
+        self.tabs.widget(1).setEnabled(False)
         self.job = Run(self.core, plan, registry, limits)
         self.job.progress.connect(self.log.appendPlainText)
         self.job.finished.connect(self.finish)
@@ -190,6 +284,7 @@ class Midnight(W.QWidget):
         self.refresh()
 
     def finish(self):
+        self.tabs.widget(1).setEnabled(True)
         job, self.job = self.job, None
         policy = self.core.integrity
         row = dict(started=datetime.now().isoformat(timespec="seconds"), outcome=policy.reason,
