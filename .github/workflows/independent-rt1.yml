@@ -1,0 +1,62 @@
+name: Optional RT1 offline tests
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Runner selection
+        required: true
+        default: both
+        type: choice
+        options: [both, ubuntu-24.04, windows-2025]
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.platform == 'both' && '["ubuntu-24.04","windows-2025"]' || format('["{0}"]', inputs.platform)) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout: testing
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: e42958369937842c7b45b528eb553a6a12694e2d
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.14.11'
+          architecture: x64
+      - name: Linux OCR and offscreen libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
+      - name: Windows OCR
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install tesseract --version=5.3.4.20240503 --allow-downgrade -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "TESSERACT_PATH=$env:ProgramFiles\Tesseract-OCR\tesseract.exe" >> $env:GITHUB_ENV
+      - name: Isolated RT1 regression
+        run: python -I testing/run.py candidate
+      - name: Retain sanitized evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: RT1-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            evidence/*/summary.json
+            evidence/*/junit.xml
+            evidence/*/SHA256SUMS
+          retention-days: 7
+          if-no-files-found: error

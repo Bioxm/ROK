@@ -1,0 +1,10 @@
+packaging==26.4
+pillow==13.0.0
+pyside6==6.12.1
+pyside6_addons==6.12.1
+pyside6_essentials==6.12.1
+pyside6_pdf==6.12.1.140
+pyside6_webengine==6.12.1.140
+pytesseract==0.3.13
+python_dotenv==1.2.4
+shiboken6==6.12.1
