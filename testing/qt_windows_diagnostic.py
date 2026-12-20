@@ -66,10 +66,19 @@ def atomic(path, data):
     os.replace(temp, path)
 
 
+def unique_object(pairs):
+    # The decoder calls this for every object, including nested worker reports.
+    result = {}
+    for key, value in pairs:
+        require(key not in result)
+        result[key] = value
+    return result
+
+
 def read_json(path, limit):
     require(path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1)
     require(path.stat().st_size <= limit)
-    return json.loads(path.read_bytes())
+    return json.loads(path.read_bytes(), object_pairs_hook=unique_object)
 
 
 def worker(index):
@@ -181,7 +190,11 @@ def validate(report, names):
             require(type(frame) is list and len(frame) == 2)
             file, line = frame
             require(file in FILES and type(line) is int and 0 < line < 10000)
-    return report["clean"] and report["passed"] == names and not report["faults"]
+        if fault["kind"] != "callback":
+            require(fault["observed_during"] not in report["passed"])
+    if report["clean"]:
+        require(not report["faults"] and report["passed"] == names)
+    return report["clean"]
 
 
 def monitor(command, cwd, env, timeout):
@@ -210,6 +223,26 @@ def monitor(command, cwd, env, timeout):
     return state, noisy.is_set() or reader.is_alive()
 
 
+def classify(process, report, names, flagged, noisy, confirmed):
+    # Preserve the process outcome independently of the derived case label.
+    require(process in {"complete", "timeout", "crash"})
+    if report is not None:
+        validate(report, names)
+        require(flagged or not any(f["kind"] == "callback" for f in report["faults"]))
+    if process != "complete":
+        return process
+    if flagged:
+        return "callback_fault"
+    if noisy:
+        return "unexpected_output"
+    if report is None:
+        return "invalid"
+    if not confirmed or report["started"] != names:
+        return "incomplete"
+    require(report["clean"] or report["faults"] or report["passed"] != names)
+    return "passed" if report["clean"] else "failed"
+
+
 def outcome(dest, names, state, noisy):
     flagged = (dest / "callback.flag").exists()
     marker = dest / "shutdown.ok"
@@ -217,21 +250,11 @@ def outcome(dest, names, state, noisy):
                  and marker.stat().st_size == 8 and marker.read_bytes() == b"complete")
     try:
         report = read_json(dest / "worker.json", 65536)
-        passed = validate(report, names)
+        label = classify(state, report, names, flagged, noisy, confirmed)
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
-        report, passed = None, False
-    if state == "complete":
-        if flagged:
-            state = "callback_fault"
-        elif noisy:
-            state = "unexpected_output"
-        elif report is None:
-            state = "invalid"
-        elif not confirmed or report["started"] != names:
-            state = "incomplete"
-        else:
-            state = "passed" if passed else "failed"
-    return dict(state=state, report=report, callback=flagged,
+        report = None
+        label = classify(state, None, names, flagged, noisy, confirmed)
+    return dict(state=label, process=state, report=report, callback=flagged,
                 unexpected_output=noisy, confirmed=confirmed)
 
 
@@ -258,7 +281,7 @@ def run_case(index, harness, ocr, deadline):
 
 
 def empty(state):
-    return dict(state=state, report=None, callback=False,
+    return dict(state=state, process=None, report=None, callback=False,
                 unexpected_output=False, confirmed=False)
 
 
@@ -266,11 +289,33 @@ def successful(row, index):
     require(set(row) == set(empty("unrun")) and row["state"] in STATES)
     for flag in ("callback", "unexpected_output", "confirmed"):
         require(type(row[flag]) is bool)
-    valid = row["report"] is not None and validate(row["report"], selection(index))
-    if row["state"] == "passed":
-        require(valid and row["confirmed"] and not row["callback"] and not row["unexpected_output"])
-        return True
-    return False
+    state = row["state"]
+    if row["process"] is None:
+        require(state in {"unrun", "interrupted", "budget", "incomplete"})
+        require(row == empty(state))
+    else:
+        expected = classify(row["process"], row["report"], selection(index),
+                            row["callback"], row["unexpected_output"], row["confirmed"])
+        require(state == expected)
+    return state == "passed"
+
+
+CONTINUE = {"passed", "failed", "callback_fault"}
+
+
+def validate_sequence(rows, finished):
+    # An unfinished checkpoint can fall between any two atomic writes.
+    require(rows[0]["state"] != "unrun")
+    for index, row in enumerate(rows):
+        state = row["state"]
+        if state == "interrupted":
+            require(not finished)
+        if index:
+            previous = rows[index - 1]["state"]
+            if previous not in CONTINUE:
+                require(state == "unrun")
+            elif finished:
+                require(state != "unrun")
 
 
 def collect(harness, ocr, version, deadline):
@@ -289,7 +334,7 @@ def collect(harness, ocr, version, deadline):
             except Exception:
                 rows[i] = empty("incomplete")
         atomic(CHECKPOINT, progress)
-        if rows[i]["state"] not in {"passed", "failed", "callback_fault"}:
+        if rows[i]["state"] not in CONTINUE:
             break
     progress["finished"] = True
     atomic(CHECKPOINT, progress)
@@ -305,6 +350,7 @@ def summarize(progress, revision):
     require(isinstance(rows, list) and len(rows) == len(IDS) + 1)
     # Validate every row, even after a failed case.
     checks = [successful(row, i) for i, row in enumerate(rows)]
+    validate_sequence(rows, progress["finished"])
     return dict(candidate=PIN, workflow=revision, runner="windows-2025", python="3.14.11",
                 qt="6.12.1", tesseract=progress["tesseract"], lock_lf=LOCK, english=MODEL,
                 isolated=rows[:-1], ordered=rows[-1], finished=progress["finished"],
