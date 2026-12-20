@@ -1,4 +1,5 @@
 """Manual Windows Qt diagnosis. No client, credentials or private fixtures."""
+import atexit
 import hashlib
 import json
 import os
@@ -8,6 +9,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 
 HERE = Path(__file__).resolve().parent
@@ -45,17 +48,40 @@ def selection(index):
     return IDS[:] if index == len(IDS) else [IDS[index]]
 
 
+# The parent reserves time for staging, cleanup and the separate reporting step.
+WORK_BUDGET = 450
+CASE_LIMIT = 75
+CHECKPOINT = Path("qt-progress.json")
+PHASES = {"loading", "test", "between", "shutdown"}
+STATES = {"unrun", "interrupted", "timeout", "crash", "invalid", "incomplete",
+          "passed", "failed", "callback_fault", "unexpected_output", "budget"}
+
+
+def atomic(path, data):
+    temp = path.with_suffix(".tmp")
+    with temp.open("xb") as stream:
+        stream.write(json.dumps(data, separators=(",", ":")).encode())
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temp, path)
+
+
+def read_json(path, limit):
+    require(path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1)
+    require(path.stat().st_size <= limit)
+    return json.loads(path.read_bytes())
+
+
 def worker(index):
-    from PySide6 import QtCore, QtWidgets, __version__
-    require(__version__ == QtCore.qVersion() == "6.12.1")
-    app = QtWidgets.QApplication([])
-    require(app.platformName() == "offscreen")
-    sys.path.insert(0, str(Path.cwd()))
+    folder = Path.cwd().parent
+    snapshot = folder / "worker.json"
+    signal = folder / "callback.flag"
+    confirmed = folder / "shutdown.ok"
     names = selection(index)
-    suite = unittest.defaultTestLoader.loadTestsFromNames(names)
-    require(suite.countTestCases() == len(names))
-    report = dict(started=[], passed=[], faults=[])
-    current = None
+    report = dict(started=[], passed=[], faults=[], clean=False)
+    active = None
+    phase = "loading"
+    finished = False
 
     def fault(kind, err):
         frames = []
@@ -67,16 +93,45 @@ def worker(index):
             tb = tb.tb_next
         name = err[0].__name__
         attr = getattr(err[1], "name", None) if name == "AttributeError" else None
-        report["faults"].append(dict(method=current, kind=kind, frames=frames[:12],
+        # An event delivered during a test can come from a previous window.
+        report["faults"].append(dict(observed_during=active, phase=phase,
+                                     origin="unknown" if kind == "callback" else "unittest",
+                                     kind=kind, frames=frames[:12],
                                      error=name if name in FAILURES else "Other",
                                      job_attribute=attr == "job"))
 
+    def callback(*err):
+        # Independent of the JSON snapshot, including after the exit hook runs.
+        try:
+            signal.touch()
+        except BaseException:
+            os._exit(86)
+        fault("callback", err)
+
+    def finalize():
+        if finished and sys.excepthook is callback:
+            report["clean"] = report["clean"] and not report["faults"]
+            atomic(snapshot, report)
+            confirmed.write_bytes(b"complete")
+
+    # Register before importing Qt so later registered teardown hooks run first.
+    atexit.register(finalize)
+    sys.excepthook = callback
+    sys.unraisablehook = lambda e: callback(e.exc_type, e.exc_value, e.exc_traceback)
+    threading.excepthook = lambda e: callback(e.exc_type, e.exc_value, e.exc_traceback)
+
     class Recorder(unittest.TestResult):
         def startTest(self, test):
-            nonlocal current
-            current = test.id()
-            report["started"].append(current)
+            nonlocal active, phase
+            active, phase = test.id(), "test"
+            report["started"].append(active)
             super().startTest(test)
+
+        def stopTest(self, test):
+            nonlocal active, phase
+            active, phase = None, "between"
+            super().stopTest(test)
+            atomic(snapshot, report)
 
         def addSuccess(self, test):
             report["passed"].append(test.id())
@@ -90,25 +145,36 @@ def worker(index):
             fault("failure", err)
             super().addFailure(test, err)
 
-    def callback(*err):
-        fault("callback", err)
-
-    sys.excepthook = callback
+    from PySide6 import QtCore, QtWidgets, __version__
+    require(__version__ == QtCore.qVersion() == "6.12.1")
+    app = QtWidgets.QApplication([])
+    require(app.platformName() == "offscreen")
+    sys.path.insert(0, str(Path.cwd()))
+    suite = unittest.defaultTestLoader.loadTestsFromNames(names)
+    require(suite.countTestCases() == len(names))
     result = Recorder()
     suite.run(result)
+    phase = "shutdown"
     report["clean"] = result.wasSuccessful() and not result.skipped and not report["faults"]
-    Path("../worker.json").write_text(json.dumps(report), encoding="utf-8")
+    atomic(snapshot, report)
+    finished = True
 
 
 def validate(report, names):
     require(set(report) == {"started", "passed", "faults", "clean"})
-    require(report["started"] == names and isinstance(report["passed"], list))
-    require(report["passed"] == [i for i in names if i in report["passed"]])
+    started = report["started"]
+    require(isinstance(started, list) and started == names[:len(started)])
+    require(isinstance(report["passed"], list))
+    require(report["passed"] == [i for i in started if i in report["passed"]])
     require(type(report["clean"]) is bool and isinstance(report["faults"], list))
+    require(len(report["faults"]) <= 64)
     for fault in report["faults"]:
-        require(set(fault) == {"method", "kind", "error", "frames", "job_attribute"})
-        require(fault["method"] in names and fault["error"] in FAILURES)
+        require(set(fault) == {"observed_during", "phase", "origin", "kind",
+                               "error", "frames", "job_attribute"})
+        require(fault["observed_during"] in [None, *started] and fault["phase"] in PHASES)
         require(fault["kind"] in {"error", "failure", "callback"})
+        expected = "unknown" if fault["kind"] == "callback" else "unittest"
+        require(fault["origin"] == expected and fault["error"] in FAILURES)
         require(type(fault["job_attribute"]) is bool)
         require(isinstance(fault["frames"], list) and len(fault["frames"]) <= 12)
         for frame in fault["frames"]:
@@ -118,7 +184,58 @@ def validate(report, names):
     return report["clean"] and report["passed"] == names and not report["faults"]
 
 
-def run_case(index, harness, ocr):
+def monitor(command, cwd, env, timeout):
+    # Discard bytes as they arrive. Never place worker output in logs or artifacts.
+    noisy = threading.Event()
+
+    def drain(pipe):
+        try:
+            with pipe:
+                while pipe.read1(16384):
+                    noisy.set()
+        except OSError:
+            noisy.set()
+
+    proc = subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                      stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    reader = threading.Thread(target=drain, args=(proc.stdout,), daemon=True)
+    reader.start()
+    try:
+        state = "crash" if proc.wait(timeout=timeout) else "complete"
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+        state = "timeout"
+    reader.join(timeout=2)
+    return state, noisy.is_set() or reader.is_alive()
+
+
+def outcome(dest, names, state, noisy):
+    flagged = (dest / "callback.flag").exists()
+    marker = dest / "shutdown.ok"
+    confirmed = (marker.is_file() and not marker.is_symlink()
+                 and marker.stat().st_size == 8 and marker.read_bytes() == b"complete")
+    try:
+        report = read_json(dest / "worker.json", 65536)
+        passed = validate(report, names)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        report, passed = None, False
+    if state == "complete":
+        if flagged:
+            state = "callback_fault"
+        elif noisy:
+            state = "unexpected_output"
+        elif report is None:
+            state = "invalid"
+        elif not confirmed or report["started"] != names:
+            state = "incomplete"
+        else:
+            state = "passed" if passed else "failed"
+    return dict(state=state, report=report, callback=flagged,
+                unexpected_output=noisy, confirmed=confirmed)
+
+
+def run_case(index, harness, ocr, deadline):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         dest = root / "candidate"
@@ -131,17 +248,71 @@ def run_case(index, harness, ocr):
         env.update(QT_QPA_PLATFORM="offscreen", PYTHON_DOTENV_DISABLED="1",
                    OMP_THREAD_LIMIT="1", OMP_NUM_THREADS="1", TESSERACT_PATH=str(ocr),
                    TESSDATA_PREFIX=str(ocr.parent / "tessdata"))
-        proc = subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve()),
-                               "--worker", str(index)], cwd=dest / "runtime", env=env,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=75)
-        require(proc.returncode == 0)
-        result = root / "candidate/worker.json"
-        require(result.is_file() and not result.is_symlink() and result.stat().st_size <= 65536)
-        report = json.loads(result.read_text(encoding="utf-8"))
-        return report, validate(report, selection(index))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return empty("budget")
+        command = [sys.executable, "-I", "-B", str(Path(__file__).resolve()),
+                   "--worker", str(index)]
+        state, noisy = monitor(command, dest / "runtime", env, min(CASE_LIMIT, remaining))
+        return outcome(dest, selection(index), state, noisy)
 
 
-def publish(data):
+def empty(state):
+    return dict(state=state, report=None, callback=False,
+                unexpected_output=False, confirmed=False)
+
+
+def successful(row, index):
+    require(set(row) == set(empty("unrun")) and row["state"] in STATES)
+    for flag in ("callback", "unexpected_output", "confirmed"):
+        require(type(row[flag]) is bool)
+    valid = row["report"] is not None and validate(row["report"], selection(index))
+    if row["state"] == "passed":
+        require(valid and row["confirmed"] and not row["callback"] and not row["unexpected_output"])
+        return True
+    return False
+
+
+def collect(harness, ocr, version, deadline):
+    rows = [empty("unrun") for _ in range(len(IDS) + 1)]
+    progress = dict(tesseract=version, cases=rows, finished=False)
+    require(not CHECKPOINT.exists())
+    for i in range(len(rows)):
+        rows[i] = empty("interrupted")
+        atomic(CHECKPOINT, progress)
+        if time.monotonic() >= deadline:
+            rows[i] = empty("budget")
+        else:
+            try:
+                rows[i] = run_case(i, harness, ocr, deadline)
+                successful(rows[i], i)
+            except Exception:
+                rows[i] = empty("incomplete")
+        atomic(CHECKPOINT, progress)
+        if rows[i]["state"] not in {"passed", "failed", "callback_fault"}:
+            break
+    progress["finished"] = True
+    atomic(CHECKPOINT, progress)
+    return all(successful(row, i) for i, row in enumerate(rows))
+
+
+def summarize(progress, revision):
+    require(re.fullmatch("[0-9a-f]{40}", revision))
+    require(set(progress) == {"cases", "tesseract", "finished"})
+    require(progress["tesseract"] in {"5.3.4", "5.3.4.20240503"})
+    require(type(progress["finished"]) is bool)
+    rows = progress["cases"]
+    require(isinstance(rows, list) and len(rows) == len(IDS) + 1)
+    # Validate every row, even after a failed case.
+    checks = [successful(row, i) for i, row in enumerate(rows)]
+    return dict(candidate=PIN, workflow=revision, runner="windows-2025", python="3.14.11",
+                qt="6.12.1", tesseract=progress["tesseract"], lock_lf=LOCK, english=MODEL,
+                isolated=rows[:-1], ordered=rows[-1], finished=progress["finished"],
+                ok=progress["finished"] and all(checks))
+
+
+def publish():
+    data = summarize(read_json(CHECKPOINT, 1048576), os.environ["GITHUB_SHA"])
     out = Path("qt-evidence")
     out.mkdir(exist_ok=False)
     raw = (json.dumps(data, indent=2) + "\n").encode()
@@ -156,9 +327,11 @@ def publish(data):
         require(not f.is_symlink() and f.stat().st_nlink == 1 and f.read_bytes() == content)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
         stream.write("verified=true\n")
+    return 0 if data["ok"] else 1
 
 
 def main():
+    deadline = time.monotonic() + WORK_BUDGET
     require(sys.flags.isolated and sys.dont_write_bytecode)
     require(sys.platform == "win32" and platform.python_version() == "3.14.11")
     require(os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("GITHUB_RUN_ATTEMPT") == "1")
@@ -179,24 +352,17 @@ def main():
     version = subprocess.check_output([ocr, "--version"], stderr=subprocess.STDOUT,
                                       timeout=10).decode().splitlines()[0].split()[1].lstrip("v")
     require(version in {"5.3.4", "5.3.4.20240503"})
-    reports = []
-    passed = True
-    for index in range(len(IDS) + 1):
-        report, success = run_case(index, harness, ocr)
-        reports.append(report)
-        passed = passed and success
-    publish(dict(candidate=PIN, workflow=revision, runner="windows-2025", python="3.14.11",
-                 qt="6.12.1", tesseract=version, lock_lf=LOCK, english=MODEL,
-                 isolated=reports[:-1], ordered=reports[-1], ok=passed))
-    return 0 if passed else 1
+    return 0 if collect(harness, ocr, version, deadline) else 1
 
 
 if __name__ == "__main__":
     try:
         if len(sys.argv) == 3 and sys.argv[1] == "--worker":
             worker(int(sys.argv[2]))
+        elif sys.argv[1:] == ["--publish"]:
+            sys.exit(publish())
         else:
             require(len(sys.argv) == 1)
             sys.exit(main())
     except Exception:
-        sys.exit("Diagnostic preflight or worker incomplete. No unverified output published.")
+        sys.exit("Diagnostic incomplete. Check verified evidence if available.")

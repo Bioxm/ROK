@@ -20,21 +20,25 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - timeout-minutes: 1
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: testing
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - timeout-minutes: 1
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: 2eeca9ed731dd80b458afd86a0c75a60c5c50a70
           path: candidate
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+      - timeout-minutes: 1
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.14.11'
           architecture: x64
       - name: Pin candidate and Windows OCR
+        timeout-minutes: 2
         shell: pwsh
         run: |
           if ((git -C candidate rev-parse HEAD) -ne '2eeca9ed731dd80b458afd86a0c75a60c5c50a70') { throw 'Wrong candidate' }
@@ -42,6 +46,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "TESSERACT_PATH=$env:ProgramFiles\Tesseract-OCR\tesseract.exe" >> $env:GITHUB_ENV
       - name: Prepare isolated runtime
+        timeout-minutes: 3
         shell: pwsh
         run: |
           $lock = (Get-Content testing/windows.lock -Raw).Replace("`r`n", "`n")
@@ -54,10 +59,18 @@ jobs:
           .\.qt-env\Scripts\python.exe -I -m pip check
       - name: Compare isolated and shared Qt lifetimes
         id: diagnostic
+        timeout-minutes: 9
         shell: pwsh
         run: .\.qt-env\Scripts\python.exe -I -B testing/qt_windows_diagnostic.py
+      - name: Verify and prepare complete or partial evidence
+        if: always() && (steps.diagnostic.outcome == 'success' || steps.diagnostic.outcome == 'failure')
+        timeout-minutes: 1
+        id: report
+        shell: pwsh
+        run: .\.qt-env\Scripts\python.exe -I -B testing/qt_windows_diagnostic.py --publish
       - name: Retain only verified diagnostic evidence
-        if: always() && steps.diagnostic.outputs.verified == 'true'
+        timeout-minutes: 1
+        if: always() && steps.report.outputs.verified == 'true'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: qt-windows-${{ github.run_id }}-${{ github.run_attempt }}
