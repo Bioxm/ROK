@@ -53,7 +53,7 @@ WORK_BUDGET = 450
 CASE_LIMIT = 75
 CHECKPOINT = Path("qt-progress.json")
 PHASES = {"loading", "test", "between", "shutdown"}
-STATES = {"unrun", "interrupted", "timeout", "crash", "invalid", "incomplete",
+STATES = {"setup_error", "unrun", "interrupted", "timeout", "crash", "invalid", "incomplete",
           "passed", "failed", "callback_fault", "unexpected_output", "budget"}
 
 
@@ -250,15 +250,24 @@ def monitor(command, cwd, env, timeout):
     return state, noisy.is_set() or reader.is_alive()
 
 
+def has_setup_error(report):
+    return any(f["phase"] == "loading" and f["kind"] == "error"
+               for f in report["faults"])
+
+
 def classify(process, report, names, flagged, noisy, confirmed):
     # Preserve the process outcome independently of the derived case label.
     require(process in {"complete", "timeout", "crash"})
+    setup_error = False
     if report is not None:
         validate(report, names)
-        # A final snapshot must describe the whole selection. Check it
-        # before a callback, stream flag or process exit can mask a conflict.
+        # All selected methods belong to one class. A failed class fixture
+        # can end unittest normally before startTest is called even once.
+        setup_error = has_setup_error(report)
+        if setup_error:
+            require(not report["started"] and not report["passed"] and not report["clean"])
         if confirmed:
-            require(report["started"] == names)
+            require(setup_error or report["started"] == names)
             require(report["clean"] or report["faults"] or report["passed"] != names)
         require(flagged or not any(f["kind"] == "callback" for f in report["faults"]))
     if process != "complete":
@@ -271,6 +280,8 @@ def classify(process, report, names, flagged, noisy, confirmed):
         return "invalid"
     if not confirmed:
         return "incomplete"
+    if setup_error:
+        return "setup_error"
     return "passed" if report["clean"] else "failed"
 
 
@@ -331,7 +342,13 @@ def successful(row, index):
     return state == "passed"
 
 
-CONTINUE = {"passed", "failed", "callback_fault"}
+def may_continue(row):
+    # A callback can be the primary label even when class setup failed.
+    # Use the same stop decision for live collection and checkpoint replay.
+    if row["state"] not in {"passed", "failed", "callback_fault"}:
+        return False
+    report = row["report"]
+    return report is not None and not has_setup_error(report)
 
 
 def validate_sequence(rows, finished):
@@ -342,8 +359,7 @@ def validate_sequence(rows, finished):
         if state == "interrupted":
             require(not finished)
         if index:
-            previous = rows[index - 1]["state"]
-            if previous not in CONTINUE:
+            if not may_continue(rows[index - 1]):
                 require(state == "unrun")
             elif finished:
                 require(state != "unrun")
@@ -365,7 +381,7 @@ def collect(harness, ocr, version, deadline):
             except Exception:
                 rows[i] = empty("incomplete")
         atomic(CHECKPOINT, progress)
-        if rows[i]["state"] not in CONTINUE:
+        if not may_continue(rows[i]):
             break
     progress["finished"] = True
     atomic(CHECKPOINT, progress)
