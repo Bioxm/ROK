@@ -300,11 +300,69 @@ def outcome(dest, names, state, noisy):
                 unexpected_output=noisy, confirmed=confirmed)
 
 
+REPLAY_ORIGINAL = "14dc4fd4bba33de7aa9275af87a7581a80442a31dec15aeb6fd3d38122b60574"
+REPLAY_CORRECTED = "809c0f960428b09b42b04a1c20ed3f041c6b520e78d8eb109906c70750646b25"
+
+
+def prepare_replay(dest):
+    """Change only the verified temporary test fixture after normal staging."""
+    fixture = dest / "runtime" / "restoration_checks.py"
+    require(fixture.resolve().is_relative_to(dest.resolve()))
+    data = normalized(fixture)
+    require(sha(data) == REPLAY_ORIGINAL)
+    old = b'''        for _ in range(900):
+            if replay.worker is None:
+                break
+            QtTest.QTest.qWait(10)
+'''
+    new = b'''        def wait_for_idle(milliseconds):
+            loop = QtCore.QEventLoop()
+            deadline = QtCore.QDeadlineTimer(milliseconds, QtCore.Qt.TimerType.PreciseTimer)
+            check = QtCore.QTimer()
+
+            def check_state():
+                if replay.worker is None or deadline.hasExpired():
+                    loop.quit()
+
+            check.timeout.connect(check_state)
+            check.start(10)
+            try:
+                loop.exec()
+                return replay.worker is None and not deadline.hasExpired()
+            finally:
+                check.stop()
+
+        if not wait_for_idle(9000):
+            pending = replay.worker
+            if pending is None:
+                self.fail("Replay cleared too late")
+            finished = pending.isFinished()
+            running = pending.isRunning()
+            replay.stop()
+            # Cleanup only. A late completion must never turn a timeout into a pass.
+            drained = wait_for_idle(7000)
+            if finished:
+                self.fail("Replay finished but GUI completion was pending")
+            if not running:
+                self.fail("Replay worker state indeterminate at deadline")
+            if not drained:
+                self.fail("Replay worker still pending after cancellation grace")
+            self.fail("Replay worker was running at deadline")
+'''
+    require(data.count(old) == 1)
+    # Match the independently tested Windows fixture byte for byte.
+    corrected = data.replace(old, new).replace(b"\n", b"\r\n")
+    require(sha(corrected) == REPLAY_CORRECTED)
+    fixture.write_bytes(corrected)
+    require(sha(fixture.read_bytes()) == REPLAY_CORRECTED)
+
+
 def run_case(index, harness, ocr, deadline):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         dest = root / "candidate"
         harness.stage_candidate(HERE.parent / "candidate", dest, "INF-LNX-001")
+        prepare_replay(dest)
         env = {k: v for k, v in os.environ.items() if k.upper() in
                {"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT",
                 "PROGRAMFILES", "PATH", "LANG", "LC_ALL"}}
@@ -398,7 +456,8 @@ def summarize(progress, revision):
     # Validate every row, even after a failed case.
     checks = [successful(row, i) for i, row in enumerate(rows)]
     validate_sequence(rows, progress["finished"])
-    return dict(candidate=PIN, workflow=revision, runner="windows-2025", python="3.14.11",
+    return dict(candidate=PIN, replay_fixture_sha256=REPLAY_CORRECTED,
+                workflow=revision, runner="windows-2025", python="3.14.11",
                 qt="6.12.1", tesseract=progress["tesseract"], lock_lf=LOCK, english=MODEL,
                 isolated=rows[:-1], ordered=rows[-1], finished=progress["finished"],
                 ok=progress["finished"] and all(checks))
