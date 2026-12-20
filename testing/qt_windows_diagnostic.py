@@ -169,6 +169,30 @@ def worker(index):
     finished = True
 
 
+def fault_position(fault, started, previous):
+    # Only a running test has an active method. Fixture errors may occur
+    # outside a test, but unittest cannot emit assertions during shutdown.
+    phase = fault["phase"]
+    active = fault["observed_during"]
+    kind = fault["kind"]
+    require(phase in PHASES and kind in {"error", "failure", "callback"})
+    require((phase == "test") == (active is not None))
+    if kind == "failure":
+        require(phase == "test")
+    if phase == "shutdown":
+        require(kind == "callback")
+        return 2 * len(started) + 1
+    if phase == "loading":
+        return 0
+    if phase == "between":
+        # No exact index is recorded. Use the earliest possible boundary.
+        position = max(2, previous + previous % 2)
+        require(position <= 2 * len(started))
+        return position
+    require(active in started)
+    return 2 * started.index(active) + 1
+
+
 def validate(report, names):
     require(set(report) == {"started", "passed", "faults", "clean"})
     started = report["started"]
@@ -177,14 +201,17 @@ def validate(report, names):
     require(report["passed"] == [i for i in started if i in report["passed"]])
     require(type(report["clean"]) is bool and isinstance(report["faults"], list))
     require(len(report["faults"]) <= 64)
+    previous = 0
     for fault in report["faults"]:
         require(set(fault) == {"observed_during", "phase", "origin", "kind",
                                "error", "frames", "job_attribute"})
-        require(fault["observed_during"] in [None, *started] and fault["phase"] in PHASES)
-        require(fault["kind"] in {"error", "failure", "callback"})
+        position = fault_position(fault, started, previous)
+        require(position >= previous)
+        previous = position
         expected = "unknown" if fault["kind"] == "callback" else "unittest"
         require(fault["origin"] == expected and fault["error"] in FAILURES)
         require(type(fault["job_attribute"]) is bool)
+        require(not fault["job_attribute"] or fault["error"] == "AttributeError")
         require(isinstance(fault["frames"], list) and len(fault["frames"]) <= 12)
         for frame in fault["frames"]:
             require(type(frame) is list and len(frame) == 2)
@@ -228,6 +255,11 @@ def classify(process, report, names, flagged, noisy, confirmed):
     require(process in {"complete", "timeout", "crash"})
     if report is not None:
         validate(report, names)
+        # A final snapshot must describe the whole selection. Check it
+        # before a callback, stream flag or process exit can mask a conflict.
+        if confirmed:
+            require(report["started"] == names)
+            require(report["clean"] or report["faults"] or report["passed"] != names)
         require(flagged or not any(f["kind"] == "callback" for f in report["faults"]))
     if process != "complete":
         return process
@@ -237,9 +269,8 @@ def classify(process, report, names, flagged, noisy, confirmed):
         return "unexpected_output"
     if report is None:
         return "invalid"
-    if not confirmed or report["started"] != names:
+    if not confirmed:
         return "incomplete"
-    require(report["clean"] or report["faults"] or report["passed"] != names)
     return "passed" if report["clean"] else "failed"
 
 
